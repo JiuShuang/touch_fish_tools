@@ -17,7 +17,10 @@ class _ReaderViewState extends State<ReaderView>
   late ScrollController _scrollController;
   late Ticker _ticker;
   double _lastElapsed = 0;
-  final ValueNotifier<String> _progressNotifier = ValueNotifier('0.0%');
+
+  final Key _centerKey = const ValueKey('center_sliver');
+  final GlobalKey _scrollViewKey = GlobalKey();
+  final Map<int, GlobalKey> _chunkKeys = {};
 
   @override
   void initState() {
@@ -33,16 +36,42 @@ class _ReaderViewState extends State<ReaderView>
   }
 
   void _onScroll() {
-    context.read<NovelProvider>().updatePosition(
-      _scrollController.offset.toInt(),
-    );
-    if (_scrollController.hasClients &&
-        _scrollController.position.maxScrollExtent > 0) {
-      final double progress =
-          (_scrollController.offset /
-              _scrollController.position.maxScrollExtent) *
-          100;
-      _progressNotifier.value = '${progress.toStringAsFixed(1)}%';
+    final provider = context.read<NovelProvider>();
+    provider.updatePosition(_scrollController.offset.toInt());
+
+    if (_scrollController.hasClients) {
+      // Intentionally empty for potential future logic relying on scroll edges
+    }
+
+    if (_scrollViewKey.currentContext != null) {
+      final scrollBox =
+          _scrollViewKey.currentContext!.findRenderObject() as RenderBox?;
+      if (scrollBox != null) {
+        int? bestChunkIndex;
+        for (final entry in _chunkKeys.entries) {
+          final key = entry.value;
+          final ctx = key.currentContext;
+          if (ctx != null) {
+            final box = ctx.findRenderObject() as RenderBox?;
+            if (box != null && box.hasSize) {
+              final position = box.localToGlobal(
+                Offset.zero,
+                ancestor: scrollBox,
+              );
+              if (position.dy <= 100 && (position.dy + box.size.height) > 100) {
+                bestChunkIndex = entry.key;
+                break;
+              }
+            }
+          }
+        }
+        if (bestChunkIndex != null) {
+          final chapterIndex = provider.allChunks[bestChunkIndex].chapterIndex;
+          if (provider.currentNovel?.currentChapterIndex != chapterIndex) {
+            provider.updateCurrentChapterLocally(chapterIndex);
+          }
+        }
+      }
     }
   }
 
@@ -93,7 +122,6 @@ class _ReaderViewState extends State<ReaderView>
     _ticker.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
-    _progressNotifier.dispose();
     super.dispose();
   }
 
@@ -106,7 +134,14 @@ class _ReaderViewState extends State<ReaderView>
     if (novel == null) return const SizedBox.shrink();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _updateTickerState();
+      if (mounted) {
+        _updateTickerState();
+        if (novel.lastPosition == 0 &&
+            _scrollController.hasClients &&
+            _scrollController.offset > 0) {
+          _scrollController.jumpTo(0);
+        }
+      }
     });
 
     final isDark = settings.backgroundColor.computeLuminance() < 0.5;
@@ -116,24 +151,27 @@ class _ReaderViewState extends State<ReaderView>
       children: [
         ScrollConfiguration(
           behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: ListView.builder(
+          child: CustomScrollView(
+            key: _scrollViewKey,
             controller: _scrollController,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 60),
-            itemCount: provider.contentChunks.length,
-            itemBuilder: (context, index) {
-              return SelectableText(
-                provider.contentChunks[index],
-                style: TextStyle(
-                  fontSize: settings.fontSize,
-                  height: 1.85,
-                  color: textColor.withOpacity(0.85),
-                  letterSpacing: 0.2,
-                  fontFamily: Platform.isMacOS
-                      ? 'PingFang SC'
-                      : 'Source Han Sans',
-                ),
-              );
-            },
+            center: _centerKey,
+            slivers: [
+              SliverList(
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final chunkIndex = provider.centerChunkIndex - 1 - index;
+                  if (chunkIndex < 0) return null;
+                  return _buildChunk(chunkIndex, provider, settings, textColor);
+                }),
+              ),
+              SliverList(
+                key: _centerKey,
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final chunkIndex = provider.centerChunkIndex + index;
+                  if (chunkIndex >= provider.allChunks.length) return null;
+                  return _buildChunk(chunkIndex, provider, settings, textColor);
+                }),
+              ),
+            ],
           ),
         ),
         // Premium Minimal Toolbar
@@ -156,7 +194,32 @@ class _ReaderViewState extends State<ReaderView>
                   onPressed: () => provider.setCurrentNovel(null),
                   hoverColor: textColor.withOpacity(0.05),
                 ),
-                const Spacer(),
+                IconButton(
+                  icon: Icon(
+                    Icons.format_list_bulleted_rounded,
+                    size: 16,
+                    color: textColor.withOpacity(0.4),
+                  ),
+                  onPressed: () {
+                    _showChapterList(context, provider);
+                  },
+                  hoverColor: textColor.withOpacity(0.05),
+                ),
+                Expanded(
+                  child: Text(
+                    novel.currentChapterIndex < provider.chapters.length
+                        ? provider.chapters[novel.currentChapterIndex].title
+                        : '',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: textColor.withOpacity(0.4),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 if (settings.isAutoScrollEnabled)
                   Container(
                     margin: const EdgeInsets.only(right: 12),
@@ -181,33 +244,96 @@ class _ReaderViewState extends State<ReaderView>
             ),
           ),
         ),
-        // Progress Indicator (Bottom Right)
-        Positioned(
-          bottom: 20,
-          right: 20,
-          child: ValueListenableBuilder<String>(
-            valueListenable: _progressNotifier,
-            builder: (context, value, child) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: textColor.withOpacity(0.05),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w500,
-                    color: textColor.withOpacity(0.4),
-                    fontFamily: 'SF Pro Display',
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
       ],
+    );
+  }
+
+  Widget _buildChunk(
+    int chunkIndex,
+    NovelProvider provider,
+    AppSettings settings,
+    Color textColor,
+  ) {
+    final topPad = (chunkIndex == 0) ? 60.0 : 0.0;
+    final botPad = (chunkIndex == provider.allChunks.length - 1) ? 60.0 : 0.0;
+
+    return Container(
+      key: _chunkKeys.putIfAbsent(chunkIndex, () => GlobalKey()),
+      padding: EdgeInsets.only(
+        left: 24,
+        right: 24,
+        top: topPad,
+        bottom: botPad,
+      ),
+      child: SelectableText(
+        provider.allChunks[chunkIndex].text,
+        style: TextStyle(
+          fontSize: settings.fontSize,
+          height: 1.85,
+          color: textColor.withOpacity(0.85),
+          letterSpacing: 0.2,
+          fontFamily: Platform.isMacOS ? 'PingFang SC' : 'Source Han Sans',
+        ),
+      ),
+    );
+  }
+
+  void _showChapterList(BuildContext context, NovelProvider provider) {
+    final settings = context.read<AppSettings>();
+    final isDark = settings.backgroundColor.computeLuminance() < 0.5;
+    final textColor = isDark ? Colors.white : Colors.black;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: settings.backgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) {
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text(
+                '章节目录',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: provider.chapters.length,
+                itemBuilder: (context, index) {
+                  final isCurrent =
+                      index == provider.currentNovel?.currentChapterIndex;
+                  return ListTile(
+                    title: Text(
+                      provider.chapters[index].title,
+                      style: TextStyle(
+                        color: isCurrent ? Colors.blue : textColor,
+                        fontWeight: isCurrent
+                            ? FontWeight.bold
+                            : FontWeight.normal,
+                      ),
+                    ),
+                    onTap: () {
+                      provider.jumpToChapter(index).then((_) {
+                        if (mounted && _scrollController.hasClients) {
+                          _scrollController.jumpTo(0);
+                        }
+                      });
+                      Navigator.pop(context);
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

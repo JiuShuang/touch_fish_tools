@@ -7,6 +7,7 @@ class NovelModel extends NovelEntity {
     required super.title,
     super.content = '',
     super.lastPosition = 0,
+    super.currentChapterIndex = 0,
     required super.lastRead,
   });
 
@@ -16,6 +17,7 @@ class NovelModel extends NovelEntity {
       'title': title,
       // Metadata only to save space, content is in file system
       'lastPosition': lastPosition,
+      'currentChapterIndex': currentChapterIndex,
       'lastRead': lastRead.millisecondsSinceEpoch,
     };
   }
@@ -26,6 +28,7 @@ class NovelModel extends NovelEntity {
       title: map['title'] ?? '',
       content: map['content'] ?? '',
       lastPosition: map['lastPosition'] ?? 0,
+      currentChapterIndex: map['currentChapterIndex'] ?? 0,
       lastRead: DateTime.fromMillisecondsSinceEpoch(
         map['lastRead'] ?? DateTime.now().millisecondsSinceEpoch,
       ),
@@ -43,6 +46,7 @@ class NovelModel extends NovelEntity {
       title: entity.title,
       content: entity.content,
       lastPosition: entity.lastPosition,
+      currentChapterIndex: entity.currentChapterIndex,
       lastRead: entity.lastRead,
     );
   }

@@ -70,14 +70,66 @@ class NovelRepositoryImpl implements NovelRepository {
       final file = File(path);
       final bytes = await file.readAsBytes();
 
-      String content;
+      String content = '';
       try {
         content = utf8.decode(bytes);
       } catch (e) {
+        // Use command line OS tools to convert txt to UTF-8
         try {
-          content = await CharsetConverter.decode("GBK", bytes);
-        } catch (e2) {
-          content = utf8.decode(bytes, allowMalformed: true);
+          if (Platform.isMacOS || Platform.isLinux) {
+            final processResult = await Process.run('iconv', [
+              '-c',
+              '-f',
+              'GB18030',
+              '-t',
+              'UTF-8',
+              path,
+            ], stdoutEncoding: utf8);
+            if (processResult.exitCode == 0) {
+              content = processResult.stdout as String;
+            } else {
+              throw Exception('iconv failed: \${processResult.stderr}');
+            }
+          } else if (Platform.isWindows) {
+            final tempDir = await getTemporaryDirectory();
+            final tempPath = p.join(
+              tempDir.path,
+              'temp_utf8_\${DateTime.now().millisecondsSinceEpoch}.txt',
+            );
+            final script = '''
+try { \$enc = [System.Text.Encoding]::GetEncoding("gb18030") } catch { \$enc = [System.Text.Encoding]::GetEncoding("gbk") }
+\$txt = \$enc.GetString([System.IO.File]::ReadAllBytes('\$path'))
+[System.IO.File]::WriteAllText('\$tempPath', \$txt, [System.Text.Encoding]::UTF8)
+''';
+            // Replace paths correctly into powershell string
+            final secureScript = script
+                .replaceAll('\$path', path)
+                .replaceAll('\$tempPath', tempPath);
+
+            final processResult = await Process.run('powershell', [
+              '-NoProfile',
+              '-Command',
+              secureScript,
+            ]);
+            final tempFile = File(tempPath);
+            if (processResult.exitCode == 0 && await tempFile.exists()) {
+              content = await tempFile.readAsString(encoding: utf8);
+              await tempFile.delete();
+            } else {
+              if (await tempFile.exists()) await tempFile.delete();
+              throw Exception('powershell failed: \${processResult.stderr}');
+            }
+          } else {
+            throw Exception('Unsupported platform');
+          }
+        } catch (execError) {
+          print('Command line conversion failed: \$execError');
+          // Fallback to Dart conversion if command fails
+          try {
+            content = await CharsetConverter.decode("GBK", bytes);
+          } catch (e2) {
+            content = utf8.decode(bytes, allowMalformed: true);
+          }
         }
       }
 

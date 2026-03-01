@@ -43,6 +43,7 @@ dependencies:
   get_it: ^9.2.0
   charset_converter: ^2.3.0
   hotkey_manager: ^0.2.3
+  scrollable_positioned_list: ^0.3.8
 
 dev_dependencies:
   flutter_test:
